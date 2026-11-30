@@ -60,6 +60,8 @@ def parse_args():
                    help="number of Ramulator2 memory channels")
     p.add_argument("--cmd", required=True, help="workload binary")
     p.add_argument("--options", default="", help="workload arguments")
+    p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                   help="extra env var for the simulated process (repeatable)")
     p.add_argument("--input", default="", help="stdin redirect file")
     p.add_argument("--output-dir", default="m5out")
     p.add_argument("--max-insts", type=int, default=0,
@@ -268,6 +270,19 @@ def main():
     process.cmd = [binary] + (args.options.split() if args.options else [])
     if args.input:
         process.input = args.input
+
+    # Forward a curated set of host env vars into the simulated process.
+    # Dynamically-linked workloads (BioDynaMo/ROOT) need LD_LIBRARY_PATH to find
+    # their shared libs and LD_PRELOAD to inject the system() shim. Static
+    # workloads (hello/STREAM) export none of these, so env stays empty and
+    # their behavior is unchanged.
+    _FORWARD = ("LD_PRELOAD", "LD_LIBRARY_PATH", "HOME", "ROOTSYS", "BDMSYS",
+                "ROOT_HIST", "OMP_NUM_THREADS", "OMP_PROC_BIND")
+    env = [f"{k}={os.environ[k]}" for k in _FORWARD if k in os.environ]
+    env += list(args.env)
+    if env:
+        process.env = env
+
     for cpu in system.cpu:
         cpu.workload = process
         cpu.createThreads()
