@@ -7,6 +7,8 @@
 #   3. copy the gem5 wrapper into  external/gem5/src/mem/ramulator2/
 #      and point its SConscript at the Ramulator2 checkout
 #   4. build gem5                  -> external/gem5/build/$ISA/gem5.opt
+#   5. build libm5 (m5ops)        -> external/gem5/util/m5/build/$isa/out/libm5.a
+#   6. build hello_damov workload  -> examples/hello/hello_damov (links libm5)
 #
 # Idempotent: re-running refreshes the wrapper and rebuilds. Tested against the
 # layout Ramulator2 v2.1 ships (resources/gem5_wrappers/*, tested with gem5 v25.1).
@@ -22,11 +24,11 @@ JOBS="${2:-$(nproc)}"
 GEM5="$ROOT/external/gem5"
 RAM="$ROOT/external/ramulator2"
 
-echo "==> [1/4] Initializing submodules"
+echo "==> [1/6] Initializing submodules"
 git -C "$ROOT" submodule update --init --depth 1 external/ramulator2
 git -C "$ROOT" submodule update --init --depth 1 external/gem5
 
-echo "==> [2/4] Building Ramulator2 (libramulator.so)"
+echo "==> [2/6] Building Ramulator2 (libramulator.so)"
 cmake -S "$RAM" -B "$RAM/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build "$RAM/build" -j "$JOBS"
 # The build drops libramulator.so at the ramulator2 root; verify it exists.
@@ -36,7 +38,7 @@ if [[ ! -e "$RAM/libramulator.so" ]]; then
 fi
 [[ -e "$RAM/libramulator.so" ]] || { echo "libramulator.so not found after build" >&2; exit 1; }
 
-echo "==> [3/4] Installing the gem5 wrapper into src/mem/ramulator2/"
+echo "==> [3/6] Installing the gem5 wrapper into src/mem/ramulator2/"
 DEST="$GEM5/src/mem/ramulator2"
 mkdir -p "$DEST"
 # Copy the whole wrapper set: later Ramulator2 (post-v2.1.0) splits the wrapper
@@ -49,13 +51,31 @@ cp -v "$RAM"/resources/gem5_wrappers/* "$DEST/"
 sed -i "s|^RAMULATOR2_HOME = .*|RAMULATOR2_HOME = '$RAM'|" "$DEST/SConscript"
 echo "    RAMULATOR2_HOME set to $RAM"
 
-echo "==> [4/4] Building gem5 ($ISA/gem5.opt)"
+echo "==> [4/6] Building gem5 ($ISA/gem5.opt)"
 ( cd "$GEM5" && scons "build/$ISA/gem5.opt" -j "$JOBS" --ignore-style )
+
+M5_ARCH="$(echo "$ISA" | tr '[:upper:]' '[:lower:]')"
+
+echo "==> [5/6] Building gem5 m5ops library (libm5) for ROI hooks"
+if [ ! -f "$GEM5/util/m5/build/$M5_ARCH/out/libm5.a" ]; then
+    ( cd "$GEM5/util/m5" && scons "build/$M5_ARCH/out/m5" -j "$JOBS" )
+fi
+[ -f "$GEM5/util/m5/build/$M5_ARCH/out/libm5.a" ] \
+    || { echo "ERROR: libm5.a was not built" >&2; exit 1; }
+
+echo "==> [6/6] Building hello_damov gem5 workload (links libm5)"
+if [ ! -x "$ROOT/examples/hello/hello_damov" ]; then
+    make -C "$ROOT/examples/hello" gem5 GEM5_ROOT="$GEM5"
+fi
+[ -x "$ROOT/examples/hello/hello_damov" ] \
+    || { echo "ERROR: hello_damov was not built" >&2; exit 1; }
 
 cat <<EOF
 
 Integration complete.
   gem5 binary : $GEM5/build/$ISA/gem5.opt
+  libm5       : $GEM5/util/m5/build/$M5_ARCH/out/libm5.a
+  hello_damov : $ROOT/examples/hello/hello_damov
   ramulator2  : $RAM  (libramulator.so built)
 
 Make Ramulator2's Python DSL importable by gem5 config scripts. DAMOV2 already
